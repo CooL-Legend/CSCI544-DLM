@@ -287,6 +287,88 @@ results are reused; interrupted searches are recomputed. Use a separate
 directory for smoke runs or changed settings. A two-question smoke run verifies
 the pipeline, not full batch-8 GPU memory or runtime.
 
+## Group 37: Oracle@K diagnostics on saved E1 test trees
+
+`scripts/run_carc_e1_oracle_test.sbatch` adapts
+[`E1_Oracle_At_K_Colab.ipynb`](https://github.com/CooL-Legend/CSCI544-DLM/blob/d8a2ef208ea124dbe31bd6635e711bdd97f51c71/notebooks/gsm8k/E1_Oracle_At_K_Colab.ipynb)
+to the existing **500-question E1 test run**. It reads saved MEDAL and AB-MEDAL
+checkpoints at **B=256, RIG (`normalized_ig`)** without rerunning tree search.
+Both methods must have the requested frozen test questions and their saved
+checkpoint artifacts. E2 SWD/CMER trees are not valid inputs for this E1 diagnostic.
+
+The original selected state remains Rank 1. At its selection depth, the analysis
+uses at most **K=5 distinct states**, ordered by backed-up reward, with **C=3**
+for the original candidate-depth rule and no filling from other depths. It
+reuses and rescores saved Rank-1 completions, verifies their agreement with E1,
+and completes uncached alternatives with deterministic LLaDA confidence decoding.
+Oracle@3 and Oracle@<=5 use reference answers to measure diagnostic upper bounds;
+the reward-selected, random-selection and majority-voting results are reported
+separately as deployable strategies.
+
+Defaults are **500 questions, candidate batch cap 8, one A40, 48 hours**,
+account `xiangren_1987`, partition `gpu`, 4 CPUs and 64 GB host RAM. The model,
+environment and dataset-cache paths are the same as the CMER launcher above.
+No packages, models or datasets are downloaded by the job.
+
+| Setting | Default |
+| --- | --- |
+| Input (`E1_DATA_DIR`) | `REPO_DIR/results/e1_test_500` |
+| Output (`ARTIFACT_ROOT`) | `REPO_DIR/results/e1_oracle_test_500` |
+| Slurm logs | `results/slurm/e1-oracle-<jobid>.out` and `.err` |
+
+The input is read-only. New candidate completions, reports and figures go to the
+separate output directory. **Batch size caps candidate completions within one
+question/method pool, not the number of questions processed together.** With
+Rank 1 reused and K<=5, at most four remaining candidates can run together, even
+when this cap is 8. Actual time depends on candidate coverage and cached results.
+
+Submit the full test run:
+
+```bash
+cd /home1/xchen664/CSCI544-DLM
+mkdir -p results/slurm
+sbatch scripts/run_carc_e1_oracle_test.sbatch 500 8
+```
+
+Run the first two frozen test questions for both methods in a separate debug
+smoke directory:
+
+```bash
+ARTIFACT_ROOT="$PWD/results/e1_oracle_debug_smoke" sbatch \
+  --partition=debug --gpus-per-task=a40:1 --time=01:00:00 \
+  --job-name=e1-oracle-smoke scripts/run_carc_e1_oracle_test.sbatch 2 2
+```
+
+The most useful outputs under `results/e1_oracle_test_500/` are:
+
+| File | Contents |
+| --- | --- |
+| `summaries/oracle_rank1_verification.csv` | Reproduction of original E1 answers and accuracy |
+| `summaries/oracle_method_comparison.csv` | Reward-selected, random, majority and oracle accuracy by cohort |
+| `summaries/oracle_between_method_comparisons.csv` | Paired MEDAL vs. AB-MEDAL comparisons |
+| `summaries/oracle_within_method_comparisons.csv` | Selection-strategy comparisons within each method |
+| `summaries/oracle_candidate_coverage.csv` | Availability of 3, 4 and 5 candidates |
+| `summaries/oracle_nfe_summary.csv` | Search plus completion NFE accounting |
+| `summaries/oracle_summary.json` | All summaries and execution statistics |
+| `summaries/figures/` | Four diagnostic figures, each in PNG and PDF |
+| `<method>/<example_id>/oracle_candidates.json` | Candidate states/completions, rewards and scores |
+
+The total-NFE comparison includes the original search and reused completion
+costs. For inference actually executed in the current invocation, inspect
+`execution_stats.executed_seq_nfes` and `execution_stats.batched_gpu_forwards`
+in `oracle_summary.json`.
+
+Per-question and per-candidate CSVs are flushed as processing progresses.
+The full run produces **1,000 question/method records**; the primary
+`matched_ge3` comparison can contain fewer than 500 questions if either method
+has fewer than three candidates at the selected depth. Report that cohort size
+alongside its accuracy. The figures do not replace or copy the original E1 trees.
+
+Resume is enabled at completed question/method boundaries. Resubmit with the
+same source artifacts, output directory, model and batch/settings to reuse
+finished results; interrupted candidate pools are recomputed. Keep smoke and
+production outputs separate, and use a new output directory for changed settings.
+
 ## Existing notebook and benchmark workflow
 
 The sections below retain the original Jupyter and measured-pilot/production

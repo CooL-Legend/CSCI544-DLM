@@ -39,7 +39,6 @@ from dlm_project.experiments.sweep_report import wilson_interval, write_csv
 from dlm_project.tasks.gsm8k.candidate_history import extract_distinct_candidates
 from dlm_project.tasks.gsm8k.e0_tokens import decode_output, resolve_termination_tokens
 from dlm_project.tasks.gsm8k.evaluation import score_answer
-from dlm_project.tasks.gsm8k.experiment_0 import mcnemar_exact_pvalue
 from dlm_project.tasks.gsm8k.experiment_protocol import (
     E2_MANIFEST_PATH,
     EXTENDED_MANIFEST_PATH,
@@ -62,6 +61,16 @@ RECOVERABILITY_BUCKETS = (
     "recoverable_4_to_5",
     "missed_in_pool",
 )
+
+
+def mcnemar_exact_pvalue(b_wins: int, c_losses: int) -> float:
+    """Upstream E0's exact binomial test, without depending on its newer runner."""
+    n = b_wins + c_losses
+    if n == 0:
+        return 1.0
+    k = min(b_wins, c_losses)
+    tail = sum(math.comb(n, i) for i in range(k + 1)) * (0.5 ** n)
+    return min(1.0, 2.0 * tail)
 
 
 def state_hash(state_ids: Sequence[int] | torch.Tensor) -> str:
