@@ -1,0 +1,14 @@
+# Compute-Matched Non-Search Stochastic Self-Consistency Baseline
+# Reuses pinned model, dataset manifests, prompt, schedule, and scorer from experiments_common.yaml.
+common_config: configs/gsm8k/experiments_common.yaml
+evaluation:
+  validation_split: combined_70  # Prefer 70-question validation cohort; canonical_20 fallback supported
+  validation_temperatures:
+    - 0.5
+    - 0.7
+    - 1.0
+  num_completions: 4
+  batch_size: 4
+  compact_trace: true
+experiment_root: results
+experiment_timezone: America/Los_Angeles

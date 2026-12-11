@@ -5,7 +5,7 @@ from collections import defaultdict
 import copy
 import gc
 import json
-from math import comb
+from math import comb, isfinite
 import os
 from pathlib import Path
 import signal
@@ -574,10 +574,28 @@ def _jsonl(path: Path, rows: Sequence[Dict[str, Any]]) -> None:
 
 @torch.inference_mode()
 @resource_phase("completion")
-def decode_states_batch_e0(wrapper, prepared_group: Sequence[Dict[str, Any]], ctx: Dict[str, Any], method: str):
-    """Execute search-free LLaDA decoding at T=0 across a batch of questions."""
+def decode_states_batch_e0(
+    wrapper,
+    prepared_group: Sequence[Dict[str, Any]],
+    ctx: Dict[str, Any],
+    method: str,
+    *,
+    temperature: float = 0.0,
+    compact_trace: bool = False,
+):
+    """Execute search-free LLaDA decoding across a batch of sequences.
+
+    When temperature > 0, each sequence uses an isolated per-sequence
+    torch.Generator seeded from item["seed"], preserving RNG independence
+    across batching, interruption, and resumption. With selection_rule ==
+    "token_probability", Gumbel sampling affects both token identity and
+    unmasking order.
+    """
     if method not in SELECTION_RULES:
         raise ValueError(f"Unknown E0 baseline method {method!r}. Must be 'confidence' or 'entropy'.")
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not isfinite(temperature) or temperature < 0:
+        raise ValueError("temperature must be finite and nonnegative.")
+    temp = float(temperature)
     selection_rule = SELECTION_RULES[method]
     gen_length = int(ctx["common"]["generation"]["gen_length"])
     device = medal.model_device(wrapper.model)
@@ -588,10 +606,13 @@ def decode_states_batch_e0(wrapper, prepared_group: Sequence[Dict[str, Any]], ct
     for item in prepared_group:
         prompt_len = item["ids"].shape[1]
         state = initialize_state(item["ids"], mask_id, gen_length, device)
+        seq_seed = int(item.get("seed", example_seed(item["example"]["row_id"])))
         entries.append({
             "item": item,
             "prompt_len": prompt_len,
             "state": state,
+            "seed": seq_seed,
+            "generator": None,
             "calls": 0,
             "trace": [],
             "comp_time": None,
@@ -624,18 +645,21 @@ def decode_states_batch_e0(wrapper, prepared_group: Sequence[Dict[str, Any]], ct
             ids, attention, _ = pack_states(current_states, pad_token_id, device)
             for i in active:
                 entries[i]["calls"] += 1
-                entries[i]["trace"].append({
-                    "stage": "forward",
-                    "phase": "completion",
-                    "model_calls": entries[i]["calls"],
-                    "invocation_id": invocation_id,
-                    "batch_size": len(active),
-                })
+                if not compact_trace:
+                    entries[i]["trace"].append({
+                        "stage": "forward",
+                        "phase": "completion",
+                        "model_calls": entries[i]["calls"],
+                        "invocation_id": invocation_id,
+                        "batch_size": len(active),
+                    })
             prediction = wrapper.model(ids) if len(active) == 1 else wrapper.model(ids, attention_mask=attention)
             for row, i in enumerate(active):
                 entry = entries[i]
                 state = entry["state"]
                 prompt_len = entry["prompt_len"]
+                if temp > 0.0 and entry["generator"] is None:
+                    entry["generator"] = torch.Generator(device=prediction.logits.device).manual_seed(entry["seed"])
                 positions = torch.nonzero(state[0, prompt_len:] == mask_id, as_tuple=False).flatten() + prompt_len
                 actions, signals = commit_from_logits(
                     state,
@@ -645,18 +669,36 @@ def decode_states_batch_e0(wrapper, prepared_group: Sequence[Dict[str, Any]], ct
                     positions,
                     1,
                     selection_rule=selection_rule,
-                    temperature=0.0,
+                    temperature=temp,
+                    generator=entry["generator"],
                 )
-                entry["trace"].append(_compact_event({
-                    "stage": "commit",
-                    "block": 0,
-                    "step": entry["calls"] - 1,
-                    "model_calls": entry["calls"],
-                    "actions": actions,
-                    **signals,
-                    "remaining_masks": int((state[0, prompt_len:] == mask_id).sum().item()),
-                }))
-                if not (state[0, prompt_len:] == mask_id).any():
+                remaining_masks = int((state[0, prompt_len:] == mask_id).sum().item())
+                if compact_trace:
+                    action = actions[0]
+                    entry["trace"].append({
+                        "stage": "commit",
+                        "step": entry["calls"] - 1,
+                        "model_calls": entry["calls"],
+                        "output_position": action["output_position"],
+                        "token_id": action["token_id"],
+                        "token_probability": action["token_probability"],
+                        "selection_score": action["selection_score"],
+                        "masked_count": signals.get("masked_count"),
+                        "mean_token_entropy": signals.get("mean_token_entropy"),
+                        "mean_confidence_margin": signals.get("mean_confidence_margin"),
+                        "remaining_masks": remaining_masks,
+                    })
+                else:
+                    entry["trace"].append(_compact_event({
+                        "stage": "commit",
+                        "block": 0,
+                        "step": entry["calls"] - 1,
+                        "model_calls": entry["calls"],
+                        "actions": actions,
+                        **signals,
+                        "remaining_masks": remaining_masks,
+                    }))
+                if remaining_masks == 0:
                     sync(wrapper.model)
                     entry["comp_time"] = perf_counter() - t0
             del prediction

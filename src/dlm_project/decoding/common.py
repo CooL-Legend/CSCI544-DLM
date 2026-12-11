@@ -54,8 +54,14 @@ def initialize_state(prompt_ids, mask_id, gen_length, device, initial_state=None
 
 
 def commit_from_logits(state, logits, prompt_len, mask_id, positions, count, *,
-                       selection_rule="token_probability", temperature=0.0):
-    """One shared serial/batched commitment operation; never invokes the model."""
+                       selection_rule="token_probability", temperature=0.0,
+                       generator=None):
+    """One shared serial/batched commitment operation; never invokes the model.
+
+    When temperature > 0 and selection_rule == "token_probability", Gumbel
+    sampling affects both the proposed token identity and the unmasking order
+    because each position is scored by p_theta(proposed_token | position, state).
+    """
     unresolved = torch.nonzero(state[0, prompt_len:] == mask_id, as_tuple=False).flatten() + prompt_len
     signals = masked_state_signals(logits, unresolved)
     positions = positions.to(logits.device)
@@ -67,10 +73,10 @@ def commit_from_logits(state, logits, prompt_len, mask_id, positions, count, *,
     if not torch.isfinite(probabilities).all():
         raise ValueError("Non-finite model probabilities in masked decoding.")
     shifted = local - local.max(dim=-1, keepdim=True).values
-    proposed = add_gumbel_noise(shifted, temperature).argmax(dim=-1)
+    proposed = add_gumbel_noise(shifted, temperature, generator=generator).argmax(dim=-1)
     proposed_probabilities = probabilities.gather(-1, proposed[:, None]).squeeze(-1)
     if selection_rule == "random_position":
-        scores = torch.rand(positions.numel(), device=logits.device)
+        scores = torch.rand(positions.numel(), device=logits.device, generator=generator)
     elif selection_rule == "token_probability":
         scores = proposed_probabilities
     elif selection_rule == "lowest_entropy":
@@ -91,7 +97,7 @@ def commit_from_logits(state, logits, prompt_len, mask_id, positions, count, *,
 @torch.inference_mode()
 def decode_masked(model, prompt_ids, mask_id, *, selection_rule, gen_length=256,
                   steps=256, block_length=128, temperature=1.0, seed=1,
-                  initial_state=None, on_event=None):
+                  initial_state=None, on_event=None, generator=None):
     """Sample tokens, then commit the scheduled positions in the active block.
 
     Scores use float32 probabilities over legal tokens. Gumbel sampling uses
@@ -105,7 +111,8 @@ def decode_masked(model, prompt_ids, mask_id, *, selection_rule, gen_length=256,
     if selection_rule not in {"random_position", "top_two_margin", "token_probability", "lowest_entropy"}:
         raise ValueError(f"Unknown position selection rule: {selection_rule}")
     device = torch.device(getattr(model, "device", prompt_ids.device))
-    torch.manual_seed(seed)
+    if generator is None:
+        torch.manual_seed(seed)
     prompt_len = prompt_ids.shape[1]
     state = initialize_state(prompt_ids, mask_id, gen_length, device, initial_state)
     calls, trace, selected_margins = 0, [], []
@@ -123,7 +130,7 @@ def decode_masked(model, prompt_ids, mask_id, *, selection_rule, gen_length=256,
             calls += 1
             actions, signals = commit_from_logits(
                 state, prediction.logits[0], prompt_len, mask_id, positions, count,
-                selection_rule=selection_rule, temperature=temperature)
+                selection_rule=selection_rule, temperature=temperature, generator=generator)
             del prediction
             if selection_rule == "top_two_margin":
                 selected_margins.extend(action["selection_score"] for action in actions)

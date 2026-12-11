@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 from statistics import mean, median
 
-from dlm_project.experiments.artifacts import save_json
+from dlm_project.experiments.artifacts import atomic_write_text, save_json
 from dlm_project.experiments.manifests import digest
 
 
@@ -161,9 +161,7 @@ def write_csv(path, rows, default_fields=()):
     for row in rows:
         writer.writerow({key: json.dumps(value) if isinstance(value, (dict, list)) else value
                          for key, value in row.items()})
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(buffer.getvalue())
-    temporary.replace(path)
+    atomic_write_text(path, buffer.getvalue())
 
 
 def _number(value, digits=3):

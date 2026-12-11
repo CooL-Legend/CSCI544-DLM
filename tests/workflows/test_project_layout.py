@@ -28,6 +28,7 @@ from dlm_project.paths import PROJECT_ROOT as ROOT
     "run_gsm8k_metrics.py",
     "experiment_0_baseline_test.py",
     "prepare_gsm8k_experiments.py",
+    "run_self_consistency.py",
 ])
 def test_installed_entry_points_work_outside_checkout(tmp_path, script):
     # -I ignores PYTHONPATH and the script directory. Imports must come from

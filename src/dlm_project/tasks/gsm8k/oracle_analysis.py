@@ -587,9 +587,24 @@ def complete_oracle_candidates_batch(
     return results_by_key, stats
 
 
-def _majority_vote_outcome(candidates: Sequence[Dict[str, Any]], reference_solution: str) -> Dict[str, Any]:
-    """Pick the most frequent extracted answer; break frequency ties by highest reward rank."""
-    valid = [c for c in candidates if c.get("predicted_answer") is not None]
+def majority_vote_candidates(
+    candidates: Sequence[Dict[str, Any]],
+    reference_solution: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Select the most frequent valid normalized answer; break ties by completion order.
+
+    Rules:
+      - Exclude parsing failures (`predicted_answer is None` or `parse_success is False`).
+      - Vote on normalized numerical strings (`extract_answer`).
+      - Select highest vote count; resolve ties deterministically by earliest
+        first occurrence in candidate/completion order (`Counter` insertion order).
+      - Mark all-unparsed questions incorrect without consulting reference answers
+        during selection.
+    """
+    valid = [
+        c for c in candidates
+        if c.get("parse_success", True) and c.get("predicted_answer") is not None
+    ]
     if not valid:
         return {
             "predicted_answer": None,
@@ -599,6 +614,7 @@ def _majority_vote_outcome(candidates: Sequence[Dict[str, Any]], reference_solut
             "valid_votes": 0,
             "tie_broken": False,
             "winner_node_id": None,
+            "winner_completion_index": None,
             "vote_counts": {},
         }
     votes = Counter(c["predicted_answer"] for c in valid)
@@ -606,17 +622,23 @@ def _majority_vote_outcome(candidates: Sequence[Dict[str, Any]], reference_solut
     tied = [ans for ans, cnt in votes.items() if cnt == top_count]
     winning_answer = tied[0]
     winner_cand = next(c for c in valid if c["predicted_answer"] == winning_answer)
-    ref_ans = score_answer("", reference_solution)["reference_answer"]
+    ref_ans = score_answer("", reference_solution)["reference_answer"] if reference_solution is not None else None
     return {
         "predicted_answer": winning_answer,
         "parse_success": True,
-        "exact_match": winning_answer == ref_ans,
+        "exact_match": (winning_answer == ref_ans) if ref_ans is not None else None,
         "winner_votes": top_count,
         "valid_votes": len(valid),
         "tie_broken": len(tied) > 1,
-        "winner_node_id": winner_cand["node_id"],
+        "winner_node_id": winner_cand.get("node_id"),
+        "winner_completion_index": winner_cand.get("completion_index"),
         "vote_counts": dict(votes),
     }
+
+
+def _majority_vote_outcome(candidates: Sequence[Dict[str, Any]], reference_solution: str) -> Dict[str, Any]:
+    """Pick the most frequent extracted answer; break frequency ties by highest reward rank."""
+    return majority_vote_candidates(candidates, reference_solution)
 
 
 def _within_question_pairwise_acc(

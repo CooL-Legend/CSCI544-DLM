@@ -5,7 +5,7 @@ import torch.nn.functional as F
 from transformers import AutoTokenizer, AutoModel
 
 
-def add_gumbel_noise(logits, temperature):
+def add_gumbel_noise(logits, temperature, generator=None):
     '''
     The Gumbel max is a method for sampling categorical distributions.
     According to arXiv:2409.02908, for MDM, low-precision Gumbel Max improves perplexity score but reduces generation quality.
@@ -14,7 +14,10 @@ def add_gumbel_noise(logits, temperature):
     if temperature == 0:
         return logits
     logits = logits.to(torch.float64)
-    noise = torch.rand_like(logits, dtype=torch.float64)
+    if generator is None:
+        noise = torch.rand_like(logits, dtype=torch.float64)
+    else:
+        noise = torch.rand(logits.shape, dtype=torch.float64, device=logits.device, generator=generator)
     gumbel_noise = (- torch.log(noise)) ** temperature
     return logits.exp() / gumbel_noise
 
